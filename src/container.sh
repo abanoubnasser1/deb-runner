@@ -11,6 +11,9 @@ apps=/var/lib/debrunner
 
 b64() { base64 -w0; }
 
+# Finish anything a previous run left half done, for example because the window was closed.
+dpkg --configure -a
+
 if [ "$mode" = base ]; then
     apt-get update -q
     apt-get install -y -q --no-install-recommends \
