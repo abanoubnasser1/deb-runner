@@ -192,6 +192,7 @@ namespace DebRunner
             if (code != 0) throw new UserError("التسطيب فشل. غالبًا البرنامج محتاج مكتبات مش متاحة في Ubuntu 24.04. التفاصيل في السجل.");
 
             Progress(0.95); Step("عمل الأيقونات");
+            Upload(new MemoryStream(new UTF8Encoding(false).GetBytes(Resource("icon.pl").Replace("\r", ""))), "/var/lib/debrunner/icon.pl");
             string pkg = got.First(x => x.StartsWith("@PACKAGE ")).Substring(9).Trim(); var res = new List<App>();
             Forget(pkg);
             foreach (var l in got.Where(x => x.StartsWith("@APP ")))
@@ -211,12 +212,28 @@ namespace DebRunner
             for (int i = 2; File.Exists(lnk); i++) lnk = Path.Combine(shortcuts, safe + " (" + i + ").lnk"); // never replace a shortcut that is not ours
             string own = ""; string exe = Path.Combine(WslDir, terminal ? "wsl.exe" : "wslg.exe"), ico = exe;
             if (icon != "")
-                try { ico = Path.Combine(dir, Path.GetFileNameWithoutExtension(script) + ".ico"); WriteIcon(Convert.FromBase64String(icon), ico); own = Path.GetFileName(ico); }
+                try { ico = Path.Combine(dir, Path.GetFileNameWithoutExtension(script) + ".ico"); byte[] png = Convert.FromBase64String(icon); WriteIcon(png, ico); own = Path.GetFileName(ico); Upload(new MemoryStream(WindowIcon(png)), Path.ChangeExtension(script, null) + ".xicon"); }
                 catch (Exception e) { Log("icon skipped: " + e.Message); ico = exe; }
             dynamic s = ((dynamic)Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"))).CreateShortcut(lnk);
             // wslg.exe silently ignores --exec, so use "--".
             s.TargetPath = exe; s.Arguments = "-d " + distro + " --cd ~ -- " + script; s.IconLocation = ico; s.Description = name; s.Save();
             return new App { Package = pkg, Name = name, Shortcut = lnk, Icon = own };
+        }
+
+        // What icon.pl puts on the program's windows: width, height, then ARGB pixels.
+        static byte[] WindowIcon(byte[] png)
+        {
+            const int n = 64; var m = new MemoryStream(); var w = new BinaryWriter(m); w.Write(n); w.Write(n);
+            using (var src = Image.FromStream(new MemoryStream(png))) using (var b = new Bitmap(n, n, PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(b))
+                {
+                    float k = Math.Min((float)n / src.Width, (float)n / src.Height), x = src.Width * k, y = src.Height * k;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.DrawImage(src, (n - x) / 2, (n - y) / 2, x, y);
+                }
+                for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) w.Write(b.GetPixel(x, y).ToArgb());
+            }
+            return m.ToArray();
         }
 
         // An .ico may hold a PNG as is: 6-byte header, a 16-byte entry, then the image.
@@ -251,12 +268,24 @@ namespace DebRunner
             Save(all.Where(x => x.Package != pkg));
         }
 
+        // The container's disk file grows by itself but only shrinks when asked, and it must be stopped for that.
+        void Shrink()
+        {
+            if (Root(null, s => { }, "/bin/sh", "-c", "ps -u app -o args= | grep -v icon.pl | grep -q .") == 0) { Log("disk not compacted: a program is still open"); return; }
+            Progress(0.8); Step("تصغير حجم الحاوية");
+            string disk = Path.Combine(dir, "container", "ext4.vhdx"); long before = File.Exists(disk) ? new FileInfo(disk).Length : 0;
+            Run(null, Log, "--terminate", distro);
+            if (Run(null, Log, "--manage", distro, "--compact") != 0) { Log("disk not compacted"); return; }
+            if (before > 0) Log("container size: " + (before >> 20) + " MB -> " + (new FileInfo(disk).Length >> 20) + " MB");
+        }
+
         public void Remove(string pkg)
         {
             if (!Regex.IsMatch(pkg, @"^[a-z0-9][a-z0-9+.\-]+$")) throw new UserError("اسم الحزمة مش سليم.");
             Progress(0.4); Step("حذف " + pkg);
             if (HasWsl && Exists() && Script(Log, "remove", pkg) != 0) throw new UserError("الحذف فشل. التفاصيل في السجل.");
             Forget(pkg);
+            if (HasWsl && Exists()) Shrink();
         }
     }
 }
